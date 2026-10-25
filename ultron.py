@@ -3,13 +3,13 @@ import ast
 import asyncio
 import datetime
 import html as html_lib
-import importlib
 import json
 import operator as op
 import os
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -36,7 +36,8 @@ from groq import Groq
 
 load_dotenv()
 
-BASE_DIR = Path(__file__).parent
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+HOME_DIR = Path(os.getenv("ULTRON_HOME", Path(__file__).parent))
 PORT = 8000
 
 
@@ -77,7 +78,7 @@ TTS_VOLUME = "+50%"
 
 SAMPLE_RATE = 16000
 BLOCK = 512
-NOTES_FILE = BASE_DIR / "ultron_notes.txt"
+NOTES_FILE = HOME_DIR / "ultron_notes.txt"
 GREETING = "Hii sir, how are you? How can I help you today?"
 SLEEP_WORDS = {"stop", "stop it", "go to sleep", "sleep now", "goodbye", "shut down"}
 QUIT_WORDS = {"exit ultron", "quit ultron", "close ultron"}
@@ -645,7 +646,10 @@ def think(text: str) -> str:
 
 
 # ---------------------------------------------------------------- voice output
-pygame.mixer.init()
+try:
+    pygame.mixer.init()
+except Exception as e:
+    print("Audio output init failed:", e)
 
 
 async def _synthesize_bytes(text: str) -> bytes:
@@ -821,11 +825,11 @@ def get_audio(aid: str):
 
 
 @app.websocket("/ws")
-async def websocket_endpoint(socket: WebSocket):
+async def websocket_endpoint(socket_conn: WebSocket):
     global main_loop
     main_loop = asyncio.get_running_loop()
-    await socket.accept()
-    ws_clients.append(socket)
+    await socket_conn.accept()
+    ws_clients.append(socket_conn)
     last_version = -1
 
     async def push_state():
@@ -833,13 +837,13 @@ async def websocket_endpoint(socket: WebSocket):
         while True:
             if state["version"] != last_version:
                 last_version = state["version"]
-                await socket.send_json(dict(state))
+                await socket_conn.send_json(dict(state))
             await asyncio.sleep(0.05)
 
     pusher = asyncio.create_task(push_state())
     try:
         while True:
-            msg = await socket.receive_json()
+            msg = await socket_conn.receive_json()
             if msg.get("type") == "audio_done":
                 aid = msg.get("id")
                 if aid in audio_done:
@@ -848,8 +852,8 @@ async def websocket_endpoint(socket: WebSocket):
     except Exception:
         pass
     finally:
-        if socket in ws_clients:
-            ws_clients.remove(socket)
+        if socket_conn in ws_clients:
+            ws_clients.remove(socket_conn)
         pusher.cancel()
 
 
@@ -861,11 +865,14 @@ def _port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-if __name__ == "__main__":
-    # Prevents two copies from running (which would double the voice)
+def run():
     if _port_in_use(PORT):
         print("ULTRON is already running.")
-        raise SystemExit(0)
+        return
     choose_groq_model()
     threading.Thread(target=voice_loop, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
+
+
+if __name__ == "__main__":
+    run()
