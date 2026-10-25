@@ -1,0 +1,15 @@
+groq
+google-genai
+edge-tts
+sounddevice
+numpy
+SpeechRecognition
+pyaudio
+pygame
+requests
+psutil
+fastapi
+uvicorn
+python-dotenv
+ddgs
+pyautogui

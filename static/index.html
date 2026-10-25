@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ULTRON</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; color: #ffd27a; }
+
+  .stage {
+    position: fixed; inset: 0; background: #000; overflow: hidden;
+  }
+
+  /* Soft glow behind the core. It's a circle, so no square edges can appear. */
+  .halo {
+    position: fixed; left: 50%; top: calc(50% - 4vh);
+    width: 84vh; height: 84vh; border-radius: 50%;
+    transform: translate(-50%, -50%);
+    background: radial-gradient(circle,
+      rgba(255,150,0,.30) 0%, rgba(255,110,0,.12) 38%, rgba(0,0,0,0) 68%);
+    pointer-events: none;
+    animation: haloPulse 4s ease-in-out infinite;
+  }
+
+  /* Floating wrapper: moves the core up and down */
+  .float {
+    position: fixed; left: 0; right: 0; top: 0; bottom: 8vh;
+    display: flex; align-items: center; justify-content: center;
+    animation: floatY 6s ease-in-out infinite;
+  }
+
+  /* The image blends into the black background and fades out at the edges */
+  #core {
+    display: block; height: 56vh; width: auto; max-width: 84vw; object-fit: contain;
+    mix-blend-mode: screen;
+    -webkit-mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 62%, transparent 100%);
+            mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 62%, transparent 100%);
+    transform-origin: 50% 50%;
+  }
+
+  .header {
+    position: fixed; top: 22px; left: 0; right: 0; text-align: center; z-index: 2;
+    letter-spacing: .5em; font-size: 14px; opacity: .9; text-shadow: 0 0 10px #ff8a00;
+  }
+  .hint {
+    position: fixed; top: 60px; left: 50%; transform: translateX(-50%); z-index: 3;
+    font-size: 13px; letter-spacing: .2em; text-shadow: 0 0 8px #ff8a00;
+    animation: blink 1.6s ease-in-out infinite;
+  }
+  .hint.hidden { display: none; }
+
+  .overlay {
+    position: fixed; left: 0; right: 0; bottom: 36px; z-index: 2;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    pointer-events: none;
+  }
+  .bars { display: flex; gap: 6px; height: 40px; align-items: center; opacity: 0; transition: opacity .3s; }
+  body.speaking .bars, body.awake .bars { opacity: 1; }
+  .bars span {
+    width: 6px; height: 6px; background: #ffb300; border-radius: 3px;
+    box-shadow: 0 0 10px #ff8a00;
+  }
+  .subtitle {
+    min-height: 64px; max-width: 80vw; text-align: center; font-size: 20px; line-height: 1.5;
+    font-weight: 600; text-shadow: 0 0 14px #ff8a00;
+  }
+  .status { font-size: 12px; letter-spacing: .35em; text-transform: uppercase; opacity: .9; text-shadow: 0 0 8px #ff8a00; }
+
+  @keyframes floatY {
+    0%,100% { transform: translateY(0); }
+    50%     { transform: translateY(-20px); }
+  }
+  @keyframes haloPulse {
+    0%,100% { opacity: .55; }
+    50%     { opacity: .95; }
+  }
+  @keyframes blink { 0%,100% { opacity: .9; } 50% { opacity: .3; } }
+  @keyframes breathe {
+    0%,100% { transform: scale(1); }
+    50%     { transform: scale(1.02); }
+  }
+  @keyframes think {
+    0%,100% { transform: scale(1)    rotate(0deg); }
+    50%     { transform: scale(1.03) rotate(1.5deg); }
+  }
+
+  body.standby  #core { animation: breathe 4s ease-in-out infinite; }
+  body.awake    #core { filter: brightness(1.2); }
+  body.awake    .halo { opacity: 1; }
+  body.thinking #core { animation: think 1.2s ease-in-out infinite; filter: brightness(1.2); }
+  body.thinking .halo { animation-duration: 1.5s; }
+  body.speaking #core { animation: none; }
+  body.offline  #core { filter: grayscale(1) brightness(.4); }
+</style>
+</head>
+<body class="offline">
+  <div class="stage">
+    <div class="halo" id="halo"></div>
+    <div class="float">
+      <img id="core" src="core.png" alt="ULTRON core">
+    </div>
+  </div>
+
+  <div class="header">U L T R O N</div>
+  <div class="hint" id="hint">CLICK ANYWHERE TO ENABLE VOICE</div>
+
+  <div class="overlay">
+    <div class="bars">
+      <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+    </div>
+    <div class="subtitle" id="subtitle"></div>
+    <div class="status" id="status">offline</div>
+  </div>
+
+<script>
+  const core = document.getElementById("core");
+  const halo = document.getElementById("halo");
+  const subtitle = document.getElementById("subtitle");
+  const statusEl = document.getElementById("status");
+  const hint = document.getElementById("hint");
+  const bars = [...document.querySelectorAll(".bars span")];
+
+  let typingId = 0, lastMessage = null, ws = null;
+  let actx = null, analyser = null, freq = null, raf = null;
+
+  document.addEventListener("click", () => {
+    hint.classList.add("hidden");
+    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === "suspended") actx.resume();
+  });
+
+  function typeText(text) {
+    const id = ++typingId;
+    let i = 0;
+    subtitle.textContent = "";
+    (function step() {
+      if (id !== typingId) return;
+      subtitle.textContent = text.slice(0, i++);
+      if (i <= text.length) setTimeout(step, 22);
+    })();
+  }
+
+  function render(s) {
+    document.body.className = s.status;
+    statusEl.textContent = s.status;
+    if (s.message !== lastMessage) {
+      lastMessage = s.message;
+      typeText(s.message || "");
+    }
+  }
+
+  // Moves the core with the live voice level while ULTRON speaks
+  function startVisuals() {
+    cancelAnimationFrame(raf);
+    const loop = () => {
+      analyser.getByteFrequencyData(freq);
+      let sum = 0;
+      for (let i = 0; i < freq.length; i++) sum += freq[i];
+      const level = Math.min(1, (sum / freq.length / 255) * 2.5);
+
+      core.style.transform = `scale(${1 + level * 0.06})`;
+      core.style.filter = `brightness(${1 + level * 0.6})`;
+      halo.style.opacity = (0.5 + level * 0.5).toFixed(3);
+      halo.style.transform = `translate(-50%, -50%) scale(${1 + level * 0.15})`;
+
+      bars.forEach((b, i) => {
+        const v = freq[i * 4 + 2] || 0;
+        b.style.height = (6 + (v / 255) * 34) + "px";
+      });
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+  }
+
+  function stopVisuals() {
+    cancelAnimationFrame(raf);
+    raf = null;
+    analyser = null;
+    core.style.transform = "";
+    core.style.filter = "";
+    halo.style.opacity = "";
+    halo.style.transform = "";
+    bars.forEach(b => b.style.height = "6px");
+  }
+
+  function playAudio(msg) {
+    const audio = new Audio(msg.url);
+    let finished = false;
+    const finish = (ok) => {
+      if (finished) return;
+      finished = true;
+      stopVisuals();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "audio_done", id: msg.id, ok: ok }));
+      }
+    };
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(false);
+
+    if (actx && actx.state === "running") {
+      try {
+        const source = actx.createMediaElementSource(audio);
+        analyser = actx.createAnalyser();
+        analyser.fftSize = 256;
+        freq = new Uint8Array(analyser.frequencyBinCount);
+        source.connect(analyser);
+        analyser.connect(actx.destination);
+        startVisuals();
+      } catch (e) {
+        analyser = null;
+      }
+    }
+
+    audio.play().catch(() => finish(false));
+  }
+
+  function connect() {
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === "audio") playAudio(msg);
+      else render(msg);
+    };
+    ws.onclose = () => {
+      document.body.className = "offline";
+      statusEl.textContent = "offline";
+      setTimeout(connect, 1000);
+    };
+  }
+
+  connect();
+</script>
+</body>
+</html>
