@@ -542,14 +542,15 @@ GROQ_PREFERRED = [
 ]
 
 
-def choose_groq_model():
+def choose_groq_model() -> bool:
+    """Find a Groq model that supports tool calling. Returns True if one was found."""
     global groq_model
     if not groq:
-        return
+        return False
     try:
         ids = {m.id for m in groq.models.list().data}
     except Exception as e:
-        print("Could not list Groq models:", str(e)[:150])
+        print("Could not reach Groq yet:", str(e)[:150])
         ids = set()
     candidates = [GROQ_MODEL] + GROQ_PREFERRED
     if ids:
@@ -565,10 +566,10 @@ def choose_groq_model():
             )
             groq_model = m
             print("Groq model in use:", m)
-            return
+            return True
         except Exception as e:
             print("Skipping Groq model", m, "-", str(e)[:120])
-    print("No Groq model supports tool calling. Using Gemini only.")
+    return False
 
 
 def ask_groq() -> str:
@@ -643,6 +644,15 @@ def think(text: str) -> str:
     history.append({"role": "assistant", "content": reply})
     trim_history()
     return reply
+
+
+def brain_watchdog():
+    """Keeps trying to connect to the AI brain until it works (handles slow logins and Wi-Fi)."""
+    while groq and groq_model is None:
+        print("Connecting to the AI brain...")
+        if choose_groq_model():
+            break
+        time.sleep(15)
 
 
 # ---------------------------------------------------------------- voice output
@@ -805,7 +815,7 @@ def voice_loop():
                     with speech_lock:
                         speak("Standing down, sir. Clap twice when you need me.")
                     break
-                respond(heard)
+                respond(phrase if False else heard)
         except Exception as e:
             print("Voice loop error:", e)
             set_state("standby", f"Voice error: {e}")
@@ -866,10 +876,11 @@ def _port_in_use(port: int) -> bool:
 
 
 def run():
+    print("ULTRON starting:", time.strftime("%Y-%m-%d %H:%M:%S"))
     if _port_in_use(PORT):
-        print("ULTRON is already running.")
+        print("ULTRON is already running, or port 8000 is busy. Exiting.")
         return
-    choose_groq_model()
+    threading.Thread(target=brain_watchdog, daemon=True).start()
     threading.Thread(target=voice_loop, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
 
