@@ -2,3 +2,7 @@
 ultron.log
 ultron_notes.txt
 __pycache__/
+build/
+dist/
+Output/
+*.spec
